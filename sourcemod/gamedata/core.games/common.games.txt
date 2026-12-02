@@ -22,7 +22,7 @@
 			}
 			"CSendPropExtra_UtlVector::m_Offset"
 			{
-				"windows64"		"16"
+				"windows64"		"28"
 				"linux64"			""
 			}
 		}

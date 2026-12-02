@@ -19,7 +19,7 @@
 			"SlapSoundCount"	"3"
 			"SlapSound1"		"player/damage1.wav"
 			"SlapSound2"		"player/damage2.wav"
-			"SlapSound2"		"player/damage3.wav"
+			"SlapSound3"		"player/damage3.wav"
 		}
 	}
 	
@@ -223,7 +223,7 @@
 			 */
 			"InfoChanged"
 			{
-				"windows64"	"624"
+				"windows64"	"632"
 				"linux64"	""
 			}
 		}

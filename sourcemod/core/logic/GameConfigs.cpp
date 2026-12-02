@@ -30,6 +30,8 @@
 #include "common_logic.h"
 #include <string.h>
 #include <stdlib.h>
+#include <algorithm>
+#include <cctype>
 #include <sstream>
 #include <sh_list.h>
 #include <sh_string.h>
@@ -1085,43 +1087,43 @@ bool CGameConfig::GetMemSig(const char *key, void **addr)
 
 void GameBinPathManager::Init()
 {
-	char search_path[PLATFORM_MAX_PATH * 8];
-	bridge->filesystem->GetSearchPath("GAMEBIN", false, search_path, sizeof(search_path));
-
-	char addons_folder[12];
-	ke::SafeSprintf(addons_folder, sizeof(addons_folder), "%caddons%c", PLATFORM_SEP_CHAR, PLATFORM_SEP_CHAR);
-
-	std::istringstream iss(search_path);
-	for (std::string path; std::getline(iss, path, ';');)
-	{
-		if (path.length() > 0)
+	const std::string arch_subdir = bridge->filesystem->GetGameBinArchSubdirectory();
+	const std::string arch_suffix = PLATFORM_SEP + arch_subdir;
+	auto add_search_paths = [&](const char* path_id, bool gamebin) {
+		char search_path[PLATFORM_MAX_PATH * 8] = {};
+		bridge->filesystem->GetSearchPath(path_id, false, search_path, sizeof(search_path));
+		std::istringstream paths(search_path);
+		for (std::string path; std::getline(paths, path, ';');)
 		{
-			const char* arch_subdir = bridge->filesystem->GetGameBinArchSubdirectory();
-			std::string full_path = path + arch_subdir;
-			if (full_path.find(addons_folder) == std::string::npos
-				&& m_lookup.find(full_path) == m_lookup.cend()
-				)
+			if (path.empty())
+				continue;
+#if defined PLATFORM_WINDOWS
+			std::replace(path.begin(), path.end(), PLATFORM_SEP_ALTCHAR, PLATFORM_SEP_CHAR);
+#endif
+			if (path.back() != PLATFORM_SEP_CHAR)
+				path += PLATFORM_SEP_CHAR;
+
+			std::string key = path;
+#if defined PLATFORM_WINDOWS
+			std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
+#endif
+			if (gamebin)
 			{
-				m_lookup.insert(full_path);
-				m_ordered.push_back(full_path);
-
+				if (key.find(PLATFORM_SEP "addons" PLATFORM_SEP) != std::string::npos)
+					continue;
+				// GAMEBIN may already name the architecture-specific directory.
+				if (!ke::EndsWith(key, arch_suffix))
+				{
+					path += arch_subdir;
+					key += arch_subdir;
+				}
 			}
+			if (m_lookup.insert(key).second)
+				m_ordered.push_back(path);
 		}
-	}
-
-	iss.clear();
-	
-	bridge->filesystem->GetSearchPath("EXECUTABLE_PATH", false, search_path, sizeof(search_path));
-	iss.str(search_path);
-	
-	for (std::string path; std::getline(iss, path, ';');)
-	{
-		if (m_lookup.find(path) == m_lookup.cend())
-		{
-			m_lookup.insert(path);
-			m_ordered.push_back(path);
-		}
-	}
+	};
+	add_search_paths("GAMEBIN", true);
+	add_search_paths("EXECUTABLE_PATH", false);
 }
 
 GameConfigManager::GameConfigManager()

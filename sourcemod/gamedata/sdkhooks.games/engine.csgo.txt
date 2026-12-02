@@ -28,7 +28,6 @@
 			}
 			"GroundEntChanged"
 			{
-				"windows64"	"178"
 				"linux64"	""
 			}
 			"OnTakeDamage"

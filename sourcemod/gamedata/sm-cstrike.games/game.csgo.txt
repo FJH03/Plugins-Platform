@@ -19,45 +19,45 @@
 		}
 		"Offsets"
 		{
-			// Offset of szClassName in CCSWeaponData, szDefaultName is @ 140 which returns the default weapon class for the loadoutslot ignoring the users inventory.
+			// CCSWeaponData inherits m_szClassName from CWeaponData.
 			"WeaponName"
 			{
-				"windows64"		"4"
+				"windows64"		"248"
 				"linux64"		""
 			}
-			// In HandleCommand_Buy_Internal
-			// -*(_DWORD *)(v34 + 8) in ida 7 -v34[52]
+			// CCSWeaponData::m_nPrice
 			"WeaponPrice"
 			{
-				"windows64"		"208"
+				"windows64"		"328"
 				"linux64"		""
 			}
 			//Offset into CheckRestartRound
 			"CTTeamScoreOffset"
 			{
-				"windows64"	"174"
+				"windows64"	"151"
 				"linux64"	""
 			}
 			//Offset into CheckRestartRound
 			"TTeamScoreOffset"
 			{
-				"windows64"	"201"
+				"windows64"	"177"
 				"linux64"	""
 			}
-			//Offset into HandleCommand_Buy_Internal
+			// Win64 reads m_Inventory's displacement in the overload after the exported wrapper.
 			"CCSPlayerInventoryOffset"
 			{
-				"windows64"	"57"
+				"windows64"	"148"
 				"linux64"	""
 			}
 			"GetItemInLoadout"
 			{
-				"windows64"		"42"
+				"windows64"		"8"
 				"linux64"	""
 			}
 			"GetItemDefintionByName" //_ZN15CEconItemSchema23GetItemDefinitionByNameEPKc
 			{
-				"windows64"		""
+				// CEconItemSchema::GetItemDefinitionByName is non-virtual in this build.
+				"windows64"		"-1"
 				"linux64"		""
 			}
 			// Search for "%s (ID %llu) at backpack slot %d" (CCSPlayerInventory::DumpInventoryToConsole(bool))
@@ -186,7 +186,7 @@
 		{
 			"MVPs"
 			{
-				"windows64"	"11"
+				"windows64"	"15"
 				"linux64"	""
 			}
 		}
