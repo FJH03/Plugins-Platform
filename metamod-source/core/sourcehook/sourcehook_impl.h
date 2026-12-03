@@ -12,6 +12,12 @@
 #ifndef __SOURCEHOOK_IMPL_H__
 #define __SOURCEHOOK_IMPL_H__
 
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <vector>
+
 #include "sourcehook.h"
 #include "sh_memory.h"
 #include "sh_list.h"
@@ -213,12 +219,10 @@ namespace SourceHook
 #endif
 		}
 
+		class CSourceHookImpl;
+
 		struct CHookContext : IHookContext
 		{
-			CHookContext() : m_CleanupTask(NULL)
-			{
-			}
-
 			enum State
 			{
 				State_Born,
@@ -234,27 +238,29 @@ namespace SourceHook
 				State_Recall_Pre,
 				State_Recall_PreVP,
 				State_Recall_Post,
-				State_Recall_PostVP
+				State_Recall_PostVP,
+				State_IgnoreConsumed
 			};
 
-			int m_State;
+			int m_State = State_Born;
 			List<CHook>::iterator m_Iter;
 
-			CVfnPtr *pVfnPtr;
-			CIface *pIface;
+			void *m_TargetSlot = NULL;
+			CVfnPtr *pVfnPtr = NULL;
+			CIface *pIface = NULL;
 			
-			META_RES *pStatus;
-			META_RES *pPrevRes;
-			META_RES *pCurRes;
+			META_RES *pStatus = NULL;
+			META_RES *pPrevRes = NULL;
+			META_RES *pCurRes = NULL;
 
-			void *pThisPtr;
-			const void *pOrigRet;
-			void *pOverrideRet;
-			void *pIfacePtr;
+			void *pThisPtr = NULL;
+			const void *pOrigRet = NULL;
+			void *pOverrideRet = NULL;
+			void *pIfacePtr = NULL;
 
-			bool m_CallOrig;
+			bool m_CallOrig = true;
 
-			ICleanupTask *m_CleanupTask;
+			CSourceHookImpl *m_Owner = NULL;
 
 			void SkipPaused(List<CHook>::iterator &iter, List<CHook> &list)
 			{
@@ -270,7 +276,6 @@ namespace SourceHook
 			void *GetOverrideRetPtr();
 			const void *GetOrigRetPtr();
 			bool ShouldCallOrig();
-			void DoCleanupTaskAndDeleteIt();
 		};
 
 		class CVfnPtrList : public List<CVfnPtr>
@@ -320,14 +325,26 @@ namespace SourceHook
 
 		class CSourceHookImpl : public ISourceHook
 		{
+			friend struct CHookContext;
 		private:
+			std::recursive_mutex m_Mutex;
+			const std::thread::id m_OwnerThread;
+			bool m_ShuttingDown = false;
 			CHookManList m_HookManList;
 			CVfnPtrList m_VfnPtrs;
 			CHookIDManager m_HookIDMan;
-			HookContextStack m_ContextStack;
+			std::map<std::thread::id, HookContextStack> m_ContextStacks;
+			std::map<void *, CVfnPtr *> m_LiveSlots;
+			std::map<IHookManagerInfo *, Plugin> m_HookManagerOwners;
+			std::set<Plugin> m_WorkerHookManagers;
+			std::vector<ISHDelegate *> m_RetiredHandlers;
+			std::vector<ICleanupTask *> m_RetiredTasks;
 			List<PendingUnload *> m_PendingUnloads;
 			DebugLogFunc m_LogFunc;
 
+			CHookContext *CurrentContext();
+			bool HasActiveContexts();
+			void CollectRetiredHooks();
 			bool SetHookPaused(int hookid, bool paused);
 			CHookManList::iterator RemoveHookManager(CHookManList::iterator iter);
 			List<CVfnPtr>::iterator RevertAndRemoveVfnPtr(List<CVfnPtr>::iterator vfnptr_iter);

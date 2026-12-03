@@ -54,6 +54,7 @@ namespace SourceHook
 
 			ICleanupTask *GetCleanupTask();
 
+			CHookManager *GetActiveHookManager() { return m_HookMans.empty() ? NULL : m_HookMans.front(); }
 			void AddHookMan(CHookManager *pHookMan);
 			// If this returns false, it means that there is no hook manager left
 			// to use and that this vfnptr should be removed.
