@@ -74,6 +74,29 @@ inline jit_uint8_t x64_rex(bool w, jit_uint8_t r, jit_uint8_t x, jit_uint8_t b)
 	return (X64_REX_PREFIX | ((jit_uint8_t)w << 3) | ((r>>3) << 2) | ((x>>3) << 1) | (b >> 3));
 }
 
+// Scalar SSE memory operands use a SIB for RSP/R12 and a full displacement
+// for addresses outside the signed byte range. The legacy prefix precedes REX.
+inline void X64_MovScalar(JitWriter *jit, bool isDouble, bool store,
+                         jit_uint8_t xmm, jit_uint8_t base, jit_int32_t offset)
+{
+	jit_uint8_t mode = MOD_MEM_REG;
+	if (offset || (base & 7) == kREG_EBP)
+		mode = (offset >= -128 && offset <= 127) ? MOD_DISP8 : MOD_DISP32;
+
+	jit->write_ubyte(isDouble ? 0xF2 : 0xF3);
+	if (xmm >= kREG_XMM8 || base >= kREG_R8)
+		jit->write_ubyte(x64_rex(false, xmm, 0, base));
+	jit->write_ubyte(0x0F);
+	jit->write_ubyte(store ? 0x11 : 0x10);
+	jit->write_ubyte(ia32_modrm(mode, xmm & 7, base & 7));
+	if ((base & 7) == kREG_ESP)
+		jit->write_ubyte(ia32_sib(NOSCALE, kREG_NOIDX, base & 7));
+	if (mode == MOD_DISP8)
+		jit->write_byte(static_cast<jit_int8_t>(offset));
+	else if (mode == MOD_DISP32)
+		jit->write_int32(offset);
+}
+
 inline void X64_Push_Reg(JitWriter *jit, jit_uint8_t reg)
 {
 	if (reg >= kREG_R8)

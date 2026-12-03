@@ -45,19 +45,17 @@ namespace SourceHook
 						m_AllocatedSize = 64;
 
 					unsigned char *newBuf;
-					newBuf = reinterpret_cast<unsigned char*>(ms_Allocator->Alloc(m_AllocatedSize));
-					ms_Allocator->SetRW(newBuf);
+					// Finalizing one writer must not change another writer's page permissions.
+					newBuf = reinterpret_cast<unsigned char*>(ms_Allocator->AllocIsolated(m_AllocatedSize));
 					if (!newBuf)
 					{
 						SH_ASSERT(0, ("bad_alloc: couldn't allocate 0x%08X bytes of memory\n", m_AllocatedSize));
 						return;
 					}
 					memset((void*)newBuf, 0xCC, m_AllocatedSize);			// :TODO: remove this !
-					memcpy((void*)newBuf, (const void*)m_pData, m_Size);
 					if (m_pData)
 					{
-						ms_Allocator->SetRE(reinterpret_cast<void*>(m_pData));
-						ms_Allocator->SetRW(newBuf);
+						memcpy(newBuf, m_pData, m_Size);
 						ms_Allocator->Free(reinterpret_cast<void*>(m_pData));
 					}
 					m_pData = newBuf;
