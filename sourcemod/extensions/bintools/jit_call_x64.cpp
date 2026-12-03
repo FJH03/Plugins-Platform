@@ -401,148 +401,45 @@ inline jit_uint8_t Write_PushPOD(JitWriter *jit, const SourceHook::PassInfo *inf
 
 inline void Write_PushFloat(JitWriter *jit, const SourceHook::PassInfo *info, unsigned int offset, uint8_t *floatRegs)
 {
-	bool needStack = false;
-	jit_uint8_t floatReg = NextFloatReg(info->size);
-	jit_uint8_t floatReg2;
-	
-	if (floatReg == STACK_PARAM)
+	if (info->flags & PASSFLAG_BYREF)
 	{
-		floatReg = NextScratchFloatReg();
-		needStack = true;
-	}
-	
-	if (info->flags & PASSFLAG_BYVAL)
-	{
-		switch (info->size)
-		{
-			case 4:
-			{
-				//if offset % 16 == 0
-				// movaps floatReg, [ebx+<offset>]
-				//else
-				// movups floatReg, [ebx+<offset>]
-				if (!offset) {
-					X64_Movaps_Rm(jit, floatReg, kREG_EBX);
-				} else if (offset < SCHAR_MAX) {
-					if (offset % 16 == 0)
-						X64_Movaps_Rm_Disp8(jit, floatReg, kREG_EBX, (jit_int8_t)offset);
-					else
-						X64_Movups_Rm_Disp8(jit, floatReg, kREG_EBX, (jit_int8_t)offset);
-				} else {
-					if (offset % 16 == 0)
-						X64_Movaps_Rm_Disp32(jit, floatReg, kREG_EBX, offset);
-					else
-						X64_Movups_Rm_Disp32(jit, floatReg, kREG_EBX, offset);
-				}
-				break;
-			}
-			case 8:
-			{
-				//if offset % 16 == 0
-				// movapd floatReg, [ebx+<offset>]
-				//else
-				// movupd floatReg, [ebx+<offset>]
-				if (!offset) {
-					X64_Movapd_Rm(jit, floatReg, kREG_EBX);
-				} else if (offset < SCHAR_MAX) {
-					if (offset % 16 == 0)
-						X64_Movapd_Rm_Disp8(jit, floatReg, kREG_EBX, (jit_int8_t)offset);
-					else
-						X64_Movupd_Rm_Disp8(jit, floatReg, kREG_EBX, (jit_int8_t)offset);
-				} else {
-					if (offset % 16 == 0)
-						X64_Movapd_Rm_Disp32(jit, floatReg, kREG_EBX, offset);
-					else
-						X64_Movupd_Rm_Disp32(jit, floatReg, kREG_EBX, offset);
-				}
-				break;
-			}
-			case 16:
-				//if offset % 16 == 0
-				// movaps floatReg, [ebx+<offset>]
-				//else
-				// movads floatReg, [ebx+<offset>]
-				//if (offset+8) % 16 == 0
-				// movaps floatReg2, [ebx+<offset>+8]
-				//else
-				// movads floatReg2, [ebx+<offset>+8]
-				floatReg2 = needStack ? NextScratchFloatReg() : NextFloatReg(8);
-
-				if (!offset) {
-					X64_Movaps_Rm(jit, floatReg, kREG_EBX);
-					X64_Movups_Rm_Disp8(jit, floatReg2, kREG_EBX, offset+8);
-				} else if (offset < SCHAR_MAX) {
-					if (offset % 16 == 0)
-						X64_Movaps_Rm_Disp8(jit, floatReg, kREG_EBX, (jit_int8_t)offset);
-					else
-						X64_Movups_Rm_Disp8(jit, floatReg, kREG_EBX, (jit_int8_t)offset);
-					if ((offset + 8) % 16 == 0)
-						X64_Movaps_Rm_Disp8(jit, floatReg2, kREG_EBX, (jit_int8_t)offset+8);
-					else
-						X64_Movups_Rm_Disp8(jit, floatReg2, kREG_EBX, (jit_int8_t)offset+8);
-				} else {
-					if (offset % 16 == 0)
-						X64_Movaps_Rm_Disp32(jit, floatReg, kREG_EBX, offset);
-					else
-						X64_Movups_Rm_Disp32(jit, floatReg, kREG_EBX, offset);
-					if ((offset + 8) % 16 == 0)
-						X64_Movaps_Rm_Disp32(jit, floatReg2, kREG_EBX, offset+8);
-					else
-						X64_Movups_Rm_Disp32(jit, floatReg2, kREG_EBX, offset+8);
-				}
-		}
-	} else if (info->flags & PASSFLAG_BYREF) {
-		//lea reg, [ebx+<offset>]
+		// References consume a general-purpose argument slot, not an SSE slot.
 		Write_PushPOD(jit, info, offset);
+		if (floatRegs)
+			floatRegs[0] = floatRegs[1] = STACK_PARAM;
 		return;
 	}
-	
+
+	assert(info->flags & PASSFLAG_BYVAL);
+	assert(info->size == 4 || info->size == 8 || info->size == 16);
+	jit_uint8_t floatReg = NextFloatReg(info->size);
+	bool needStack = floatReg == STACK_PARAM;
+	if (needStack)
+		floatReg = NextScratchFloatReg();
+	jit_uint8_t floatReg2 = INVALID_REG;
+
+	// The virtual parameter buffer is packed. Read only the scalar's bytes.
+	X64_MovScalar(jit, info->size != 4, false, floatReg, kREG_RBX, offset);
+	if (info->size == 16)
+	{
+		floatReg2 = needStack ? NextScratchFloatReg() : NextFloatReg(8);
+		X64_MovScalar(jit, true, false, floatReg2, kREG_RBX, offset + 8);
+	}
+
 	if (needStack)
 	{
-		// Move register value onto stack
-		//if g_StackUsage == 0
-		// movaps [rsp], floatReg
-		//else
-		// movaps [rsp+<g_StackUsage>], floatReg
-		//if info->size == 16
-		// movaps [rsp+<g_StackUsage>+8], floatReg2
-		if (g_StackUsage == 0) {
-			X64_Movaps_Rm_Reg(jit, kREG_RSP, floatReg);
-		} else if (g_StackUsage < SCHAR_MAX) {
-			if (g_StackUsage % 16 == 0)
-				X64_Movaps_Rm_Disp8_Reg(jit, kREG_RSP, floatReg, (jit_int8_t)g_StackUsage);
-			else
-				X64_Movups_Rm_Disp8_Reg(jit, kREG_RSP, floatReg, (jit_int8_t)g_StackUsage);
-		} else {
-			if (g_StackUsage % 16 == 0)
-				X64_Movaps_Rm_Disp32_Reg(jit, kREG_RSP, floatReg, g_StackUsage);
-			else
-				X64_Movups_Rm_Disp32_Reg(jit, kREG_RSP, floatReg, g_StackUsage);
-		}
-			
+		// A scalar occupies one eight-byte ABI slot, but must not overwrite it.
+		X64_MovScalar(jit, info->size != 4, true, floatReg, kREG_RSP, g_StackUsage);
 		if (info->size == 16)
-		{
-			if (g_StackUsage + 8 < SCHAR_MAX) {
-				if ((g_StackUsage + 8) % 16 == 0)
-					X64_Movaps_Rm_Disp8_Reg(jit, kREG_RSP, floatReg2, (jit_int8_t)g_StackUsage+8);
-				else
-					X64_Movups_Rm_Disp8_Reg(jit, kREG_RSP, floatReg2, (jit_int8_t)g_StackUsage+8);
-			} else {
-				if ((g_StackUsage + 8) % 16 == 0)
-					X64_Movaps_Rm_Disp32_Reg(jit, kREG_RSP, floatReg, g_StackUsage+8);
-				else
-					X64_Movups_Rm_Disp32_Reg(jit, kREG_RSP, floatReg, g_StackUsage+8);
-			}
-			g_StackUsage += 16;
-		} else {
-			g_StackUsage += 8;
-		}
+			X64_MovScalar(jit, true, true, floatReg2, kREG_RSP, g_StackUsage + 8);
+		g_StackUsage += info->size == 16 ? 16 : 8;
 	}
-	
+
 	if (floatRegs)
 	{
-		floatRegs[0] = floatReg;
-		floatRegs[1] = info->size == 16 ? floatReg2 : INVALID_REG;
+		// Stack arguments have no corresponding integer vararg register.
+		floatRegs[0] = needStack ? STACK_PARAM : floatReg;
+		floatRegs[1] = needStack ? STACK_PARAM : floatReg2;
 	}
 }
 
@@ -954,14 +851,14 @@ inline void Write_MovRet2Buf(JitWriter *jit, const PassInfo *pRet, ObjectClass *
 		{
 		case 4:
 			{
-				//movups xmmword ptr [r14], xmm0
-				X64_Movups_Rm_Reg(jit, kREG_R14, kREG_XMM0);
+				//movss dword ptr [r14], xmm0
+				X64_MovScalar(jit, false, true, kREG_XMM0, kREG_R14, 0);
 				break;
 			}
 		case 8:
 			{
-				//movupd xmmword ptr [r14], xmm0
-				X64_Movupd_Rm_Reg(jit, kREG_R14, kREG_XMM0);
+				//movsd qword ptr [r14], xmm0
+				X64_MovScalar(jit, true, true, kREG_XMM0, kREG_R14, 0);
 				break;
 			}
 		}
@@ -1060,6 +957,12 @@ void *JIT_CallCompile(CallWrapper *pWrapper, FuncAddrMethod method)
 #elif defined PLATFORM_WINDOWS
 	g_StackUsage = 32;	// Shadow space
 #endif
+
+	g_RegDecoder = 0;
+	g_FloatRegDecoder = 0;
+	g_PODCount = 0;
+	g_FloatCount = 0;
+	g_ParamCount = 0;
 
 	writer.outbase = NULL;
 	writer.outptr = NULL;

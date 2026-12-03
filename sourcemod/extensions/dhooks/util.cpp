@@ -82,7 +82,11 @@ size_t GetRegisterParamOffset(HookParamsStruct *paramStruct, unsigned int index)
 	{
 		if (paramStruct->dg->params[i].custom_register == None)
 		{
+#ifdef KE_ARCH_X64
+			stackSize += 8;
+#else
 			stackSize += paramStruct->dg->params[i].size;
+#endif
 		}
 	}
 

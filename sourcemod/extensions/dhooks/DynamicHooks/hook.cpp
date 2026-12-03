@@ -409,9 +409,6 @@ void CHook::CreatePostCallback()
 	// Call the post-hook handler
 	Write_CallHandler(jit, HOOKTYPE_POST);
 
-	// Restore the previously saved registers, so any changes will be applied
-	Write_RestoreRegisters(jit, HOOKTYPE_POST);
-
 	// Get return address
 	union
 	{
@@ -438,15 +435,10 @@ void CHook::CreatePostCallback()
 	// Free shadow space
 	MSVC_ONLY(jit.add(rsp, 40));
 
-	// rax 现在是返回地址，存到 r10
-	// 然后从寄存器缓冲区重新加载正确的返回值到 rax
-	jit.mov(r10, rax);
-	jit.mov(rax, reinterpret_cast<std::uint64_t>(m_pRegisters->m_rax->m_pAddress));
-	jit.mov(rax, rax());
-
-	// Jump to the original return address
-	jit.add(rsp, 8);
-	jit.jump(r10);
+	// Recover the caller before restoring the return register (RAX or XMM0).
+	jit.mov(rsp(), rax);
+	Write_RestoreRegisters(jit, HOOKTYPE_POST);
+	jit.retn();
 }
 
 void CHook::Write_CallHandler(x64JitWriter& jit, HookType_t type)

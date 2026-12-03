@@ -314,8 +314,10 @@ bool UpdateRegisterArgumentSizes(CHook* pDetour, HookSetup *setup)
 	int numArgs = argTypes.size();
 
 	int firstArg = 0;
+#if defined(DYNAMICHOOKS_x86_64) || !defined(KE_WINDOWS)
 	if (setup->callConv == CallConv_THISCALL)
 		firstArg = 1;
+#endif
 
 	for (int i = firstArg; i < numArgs; i++)
 	{
@@ -377,7 +379,8 @@ ReturnAction_t HandleDetour(HookType_t hookType, CHook* pDetour)
 		// Create a seperate buffer for changed return values for this plugin.
 		// We update the finalRet above if the tempRet is higher than the previous ones in the callback list.
 		ReturnAction_t tempRet = ReturnAction_Ignored;
-		uint8_t *tempRetBuf = nullptr;
+		const void *tempRetBuf = nullptr;
+		size_t tempRetSize = 0;
 
 		// Find the this pointer for thiscalls.
 		// Don't even try to load it if the plugin doesn't care and set it to be ignored.
@@ -480,17 +483,29 @@ ReturnAction_t HandleDetour(HookType_t hookType, CHook* pDetour)
 					break;
 				}
 
-				if (pWrapper->returnType == ReturnType_String || pWrapper->returnType == ReturnType_Int || pWrapper->returnType == ReturnType_Bool)
+				tempRetBuf = returnStruct->newResult;
+				switch (pWrapper->returnType)
 				{
-					tempRetBuf = *(uint8_t **)returnStruct->newResult;
-				}
-				else if (pWrapper->returnType == ReturnType_Float)
-				{
-					*(float *)&tempRetBuf = *(float *)returnStruct->newResult;
-				}
-				else
-				{
-					tempRetBuf = (uint8_t *)returnStruct->newResult;
+				case ReturnType_String:
+					tempRetSize = sizeof(string_t);
+					break;
+				case ReturnType_Int:
+					tempRetSize = sizeof(int);
+					break;
+				case ReturnType_Bool:
+					tempRetSize = sizeof(bool);
+					break;
+				case ReturnType_Float:
+					tempRetSize = sizeof(float);
+					break;
+				case ReturnType_Vector:
+					tempRetSize = sizeof(SDKVector);
+					break;
+				default:
+					// Pointer returns store the value itself in newResult.
+					tempRetBuf = &returnStruct->newResult;
+					tempRetSize = sizeof(void *);
+					break;
 				}
 			}
 
@@ -514,7 +529,12 @@ ReturnAction_t HandleDetour(HookType_t hookType, CHook* pDetour)
 		{
 			// Copy the action and return value.
 			finalRet = tempRet;
-			memcpy(finalRetBuf.get(), &tempRetBuf, pDetour->m_pCallingConvention->m_returnType.size);
+			if (tempRet >= ReturnAction_Override && tempRetBuf)
+			{
+				size_t returnSize = pDetour->m_pCallingConvention->m_returnType.size;
+				memset(finalRetBuf.get(), 0, returnSize);
+				memcpy(finalRetBuf.get(), tempRetBuf, tempRetSize < returnSize ? tempRetSize : returnSize);
+			}
 		}
 
 		// Free the handles again.
@@ -642,69 +662,75 @@ HookReturnStruct *CDynamicHooksSourcePawn::GetReturnStruct()
 	return res;
 }
 
+static size_t GetDetourParamStorageSize(const ParamInfo &info)
+{
+#ifdef DYNAMICHOOKS_x86_64
+	if (info.custom_register == None)
+		return sizeof(void *);
+#endif
+	return info.size;
+}
+
+static size_t GetDetourParamValueSize(const ParamInfo &info)
+{
+	size_t size;
+	switch (info.type)
+	{
+	case HookParamType_Int:
+		size = sizeof(int);
+		break;
+	case HookParamType_Bool:
+		size = sizeof(bool);
+		break;
+	case HookParamType_Float:
+		size = sizeof(float);
+		break;
+	case HookParamType_String:
+		size = sizeof(string_t);
+		break;
+	case HookParamType_Object:
+		size = info.size;
+		break;
+	default:
+		size = sizeof(void *);
+		break;
+	}
+
+	// Explicit narrow registers and Win64 stack slots bound the ABI value.
+	size_t storageSize = GetDetourParamStorageSize(info);
+	return size < storageSize ? size : storageSize;
+}
+
 HookParamsStruct *CDynamicHooksSourcePawn::GetParamStruct()
 {
-	// Save argument values of detoured function.
 	HookParamsStruct *params = new HookParamsStruct();
 	params->dg = this;
-	
-	ICallingConvention* callingConvention = m_pDetour->m_pCallingConvention;
-	size_t stackSize = callingConvention->GetArgStackSize();
-	size_t paramsSize = stackSize + callingConvention->GetArgRegisterSize();
-	std::vector<DataTypeSized_t> &argTypes = callingConvention->m_vecArgTypes;
-	size_t numArgs = argTypes.size();
 
-	// Create space for original parameters and changes plugins might do.
-	params->orgParams = (void **)malloc(paramsSize);
-	params->newParams = (void **)malloc(paramsSize);
-	params->isChanged = (bool *)malloc(numArgs * sizeof(bool));
-
-	// Save old stack parameters (excluding shadow space).
-	if (stackSize > 0)
+	ICallingConvention *callingConvention = m_pDetour->m_pCallingConvention;
+	size_t numParams = this->params.size();
+	size_t firstArg = callConv == CallConv_THISCALL ? 1 : 0;
+	size_t paramsSize = 0;
+	for (size_t i = 0; i < numParams; i++)
 	{
-		// Only copy actual stack args, not shadow space.
-		size_t actualStack = 0;
-		for (size_t j = 0; j < numArgs; j++)
-		{
-			if (argTypes[j].custom_register == None)
-				actualStack += argTypes[j].size;
-		}
-		if (actualStack > 0)
-		{
-			void *pArgPtr = m_pDetour->m_pCallingConvention->GetStackArgumentPtr(m_pDetour->m_pRegisters);
-			memcpy(params->orgParams, pArgPtr, actualStack);
-		}
+		size_t end = GetParamOffset(params, i) + GetDetourParamStorageSize(this->params[i]);
+		if (end > paramsSize)
+			paramsSize = end;
 	}
 
-	memset(params->newParams, 0, paramsSize);
-	memset(params->isChanged, false, numArgs * sizeof(bool));
+	params->orgParams = (void **)calloc(1, paramsSize);
+	params->newParams = (void **)calloc(1, paramsSize);
+	params->isChanged = (bool *)calloc(numParams, sizeof(bool));
 
-	size_t firstArg = 0;
-	// TODO: Support custom register for this ptr.
-	if (callConv == CallConv_THISCALL)
-		firstArg = 1;
-
-	// Save the old parameters passed in a register.
-	// Calculate register offset without shadow space to match GetRegisterParamOffset.
-	size_t offset = 0;
-	for (size_t j = 0; j < numArgs; j++)
+	// Use the same explicit-parameter layout as the natives. The convention
+	// resolves registers, shadow space and the implicit this pointer for us.
+	for (size_t i = 0; i < numParams; i++)
 	{
-		if (argTypes[j].custom_register == None)
-			offset += argTypes[j].size;
+		void *paramAddr = (uint8_t *)params->orgParams + GetParamOffset(params, i);
+		void *argAddr = callingConvention->GetArgumentPtr(i + firstArg, m_pDetour->m_pRegisters);
+		memcpy(paramAddr, argAddr, GetDetourParamValueSize(this->params[i]));
 	}
-	for (size_t i = firstArg; i < numArgs; i++)
-	{
-		// We already saved the stack arguments.
-		if (argTypes[i].custom_register == None)
-			continue;
-
-		size_t size = argTypes[i].size;
-		// Register argument values are saved after all stack arguments in this buffer.
-		void *paramAddr = (void *)((intptr_t)params->orgParams + offset);
-		void *regAddr = callingConvention->GetArgumentPtr(i, m_pDetour->m_pRegisters);
-		memcpy(paramAddr, regAddr, size);
-		offset += size;
-	}
+	if (paramsSize > 0)
+		memcpy(params->newParams, params->orgParams, paramsSize);
 
 	return params;
 }
@@ -715,48 +741,16 @@ void CDynamicHooksSourcePawn::UpdateParamsFromStruct(HookParamsStruct *params)
 	if (!params)
 		return;
 
-	ICallingConvention* callingConvention = m_pDetour->m_pCallingConvention;
-	std::vector<DataTypeSized_t> &argTypes = callingConvention->m_vecArgTypes;
-	size_t numArgs = argTypes.size();
-
-	size_t firstArg = 0;
-	if (callConv == CallConv_THISCALL)
-		firstArg = 1;
-
-	size_t stackOffset = 0;
-	// Calculate register offset without shadow space to match GetRegisterParamOffset.
-	size_t registerOffset = 0;
-	for (size_t j = 0; j < numArgs; j++)
+	ICallingConvention *callingConvention = m_pDetour->m_pCallingConvention;
+	size_t firstArg = callConv == CallConv_THISCALL ? 1 : 0;
+	for (size_t i = 0; i < this->params.size(); i++)
 	{
-		if (argTypes[j].custom_register == None)
-			registerOffset += argTypes[j].size;
-	}
+		if (!params->isChanged[i])
+			continue;
 
-	size_t offset;
-	for (size_t i = firstArg; i < numArgs; i++)
-	{
-		size_t size = argTypes[i].size;
-		// Only have to copy something if the plugin changed this parameter.
-		if (params->isChanged[i])
-		{
-			// Get the offset of this argument in the linear buffer. Register argument values are placed after all stack arguments.
-			offset = argTypes[i].custom_register == None ? stackOffset : registerOffset;
-
-			void *paramAddr = (void *)((intptr_t)params->newParams + offset);
-			void *stackAddr = callingConvention->GetArgumentPtr(i, m_pDetour->m_pRegisters);
-			memcpy(stackAddr, paramAddr, size);
-		}
-
-		// Keep track of the seperate stack and register arguments.
-		if (argTypes[i].custom_register == None) {
-#ifdef DYNAMICHOOKS_x86_64
-			stackOffset += 8;
-#else
-			stackOffset += size;
-#endif
-		}
-		else {
-			registerOffset += size;
-		}
+		void *paramAddr = (uint8_t *)params->newParams + GetParamOffset(params, i);
+		void *argAddr = callingConvention->GetArgumentPtr(i + firstArg, m_pDetour->m_pRegisters);
+		memcpy(argAddr, paramAddr, GetDetourParamValueSize(this->params[i]));
+		callingConvention->ArgumentPtrChanged(i + firstArg, m_pDetour->m_pRegisters, argAddr);
 	}
 }
