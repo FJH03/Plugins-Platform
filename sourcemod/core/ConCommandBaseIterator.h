@@ -32,10 +32,12 @@
 #define _INCLUDE_SOURCEMOD_CON_COMMAND_BASE_ITERATOR_H_
 
 #if SOURCE_ENGINE >= SE_LEFT4DEAD
+#include <sm_cvar_iterator.h>
+
 class ConCommandBaseIterator
 {
 public:
-	inline ConCommandBaseIterator() : iter(icvar)
+	explicit ConCommandBaseIterator(ICvar *cvars) : iter(cvars)
 	{
 		iter.SetFirst();
 	}
@@ -55,15 +57,15 @@ public:
 		return iter.Get();
 	}
 private:
-	ICvar::Iterator iter;
+	ScopedCvarIterator iter;
 };
 #else
 class ConCommandBaseIterator
 {
 public:
-	inline ConCommandBaseIterator()
+	explicit ConCommandBaseIterator(ICvar *cvars)
 	{
-		iter = icvar->GetCommands();
+		iter = cvars->GetCommands();
 	}
 
 	inline bool IsValid()

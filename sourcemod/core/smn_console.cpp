@@ -1142,7 +1142,7 @@ static cell_t FindFirstConCommand(IPluginContext *pContext, const cell_t *params
 	pContext->LocalToPhysAddr(params[3], &pIsCmd);
 	pContext->LocalToPhysAddr(params[4], &pFlags);
 
-	pIter = new ConCommandBaseIterator();
+	pIter = new ConCommandBaseIterator(icvar);
 
 	if (!pIter->IsValid())
 	{

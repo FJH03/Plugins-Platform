@@ -32,6 +32,7 @@
 #include "rulesfix.h"
 #include "extension.h"
 #include <sh_memory.h>
+#include <sm_cvar_iterator.h>
 
 // Grab the convar ref
 ConVar *host_rules_show = nullptr;
@@ -106,18 +107,13 @@ void RulesFix::OnUnload()
 
 void NotifyAllCVars()
 {
-	/* ICvar::Iterator's destructor deletes the iterator object that the engine
-	 * (vstdlib) allocated in FactoryInternalIterator(). On this engine build
-	 * that delete trips the heap validator (the block is reported as already
-	 * free), so keep a single iterator alive for the process lifetime instead
-	 * of constructing and destroying one per call. */
-	static ICvar::Iterator *s_pIterator = nullptr;
-	if (!s_pIterator)
-	{
-		s_pIterator = new ICvar::Iterator(g_pCVar);
-	}
-
+#if SOURCE_ENGINE == SE_CSGO && defined(_WIN64)
+	ScopedCvarIterator iter(g_pCVar);
+#else
+	// Preserve the existing iterator lifetime on the other CS:GO builds.
+	static ICvar::Iterator *s_pIterator = new ICvar::Iterator(g_pCVar);
 	ICvar::Iterator &iter = *s_pIterator;
+#endif
 	for (iter.SetFirst(); iter.IsValid(); iter.Next())
 	{
 		ConCommandBase *cmd = iter.Get();

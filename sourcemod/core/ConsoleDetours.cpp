@@ -142,7 +142,7 @@ class GenericCommandHooker : public IConCommandLinkListener
 	{
 		for (size_t i = 0; i < vtables.size(); i++)
 			vtables[i].refcount = 0;
-		for (ConCommandBaseIterator iter; iter.IsValid(); iter.Next())
+		for (ConCommandBaseIterator iter(icvar); iter.IsValid(); iter.Next())
 			MakeHookable(iter.Get());
 		CVector<HackInfo>::iterator iter = vtables.begin();
 		while (iter != vtables.end())
@@ -210,7 +210,7 @@ public:
 			return false;
 		}
 
-		for (ConCommandBaseIterator iter; iter.IsValid(); iter.Next())
+		for (ConCommandBaseIterator iter(icvar); iter.IsValid(); iter.Next())
 			MakeHookable(iter.Get());
 
 		if (!vtables.size())
