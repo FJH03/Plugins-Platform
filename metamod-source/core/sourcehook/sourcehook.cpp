@@ -81,12 +81,14 @@ namespace SourceHook
 		
 
 		CSourceHookImpl::CSourceHookImpl(DebugLogFunc logfunc)
+			: m_OwnerThread(std::this_thread::get_id()), m_LogFunc(logfunc)
 		{
-			m_LogFunc = logfunc;
 		}
 		CSourceHookImpl::~CSourceHookImpl()
 		{
+			m_ShuttingDown = true;
 			CompleteShutdown();
+			ResolvePendingUnloads(true);
 		}
 
 		int CSourceHookImpl::GetIfaceVersion()
@@ -102,6 +104,7 @@ namespace SourceHook
 		int CSourceHookImpl::AddHook(Plugin plug, AddHookMode mode, void *iface, int thisptr_offs, HookManagerPubFunc myHookMan,
 			ISHDelegate *handler, bool post)
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 			if (mode != Hook_Normal && mode != Hook_VP && mode != Hook_DVP)
 				return 0;
 
@@ -155,7 +158,10 @@ namespace SourceHook
 				return false;
 			}
 
-			vfnPtr->AddHookMan(m_HookManList.GetHookMan(hookManager));
+			CHookManager *manager = m_HookManList.GetHookMan(hookManager);
+			m_HookManagerOwners[manager] = plug;
+			vfnPtr->AddHookMan(manager);
+			m_LiveSlots[cur_vfnptr] = vfnPtr;
 			CIface &ifaceinst = vfnPtr->GetIface(adjustediface);
 
 			// Add the hook
@@ -177,6 +183,7 @@ namespace SourceHook
 		bool CSourceHookImpl::RemoveHook(Plugin plug, void *iface, int thisptr_offs, HookManagerPubFunc myHookMan,
 			ISHDelegate *handler, bool post)
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 			// Get info about hook manager and compute adjustediface
 			CHookManager tmpHookMan(plug, myHookMan);
 
@@ -203,6 +210,7 @@ namespace SourceHook
 
 		bool CSourceHookImpl::RemoveHookByID(int hookid)
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 			const CHookIDManager::Entry *hentry;
 
 			hentry = m_HookIDMan.QueryHook(hookid);
@@ -228,25 +236,29 @@ namespace SourceHook
 			if (hook_iter == hooks.end())
 				return false;
 
-			hook_iter->GetHandler()->DeleteThis();
+			ISHDelegate *handler = hook_iter->GetHandler();
+			if (HasActiveContexts())
+				m_RetiredHandlers.push_back(handler);
+			else
+				handler->DeleteThis();
 
 			// Iterator movage!
 			List<CHook>::iterator oldhookiter = hook_iter;
 			hook_iter = hooks.erase(hook_iter);
 
-			for (CStack<CHookContext>::iterator ctx_iter = m_ContextStack.begin();
-				ctx_iter != m_ContextStack.end(); ++ctx_iter)
+			for (auto &entry : m_ContextStacks)
 			{
-				ctx_iter->HookRemoved(oldhookiter, hook_iter);
+				for (auto &context : entry.second)
+					context.HookRemoved(oldhookiter, hook_iter);
 			}
 
 			if (iface_iter->GetPreHookList().empty() && iface_iter->GetPostHookList().empty())
 			{
 				// -> Kill all contexts that use it!
-				for (CStack<CHookContext>::iterator ctx_iter = m_ContextStack.begin();
-					ctx_iter != m_ContextStack.end(); ++ctx_iter)
+				for (auto &entry : m_ContextStacks)
 				{
-					ctx_iter->IfaceRemoved(&(*iface_iter));
+					for (auto &context : entry.second)
+						context.IfaceRemoved(&(*iface_iter));
 				}
 
 				// There are no hooks on this iface anymore...
@@ -255,12 +267,6 @@ namespace SourceHook
 				if (vfnptr_iter->GetIfaceList().empty())
 				{
 					// No ifaces at all -> Deactivate the hook
-
-					for (CStack<CHookContext>::iterator ctx_iter = m_ContextStack.begin();
-						ctx_iter != m_ContextStack.end(); ++ctx_iter)
-					{
-						ctx_iter->VfnPtrRemoved(&(*vfnptr_iter));
-					}
 
 					RevertAndRemoveVfnPtr(vfnptr_iter);
 				}
@@ -272,98 +278,122 @@ namespace SourceHook
 
 		List<CVfnPtr>::iterator CSourceHookImpl::RevertAndRemoveVfnPtr(List<CVfnPtr>::iterator vfnptr_iter)
 		{
-			ICleanupTask *cleanupTask = vfnptr_iter->GetCleanupTask();
-
-			// Some vfnptrs require cleanup.
-			// Concrete case: on GCC, when the original vtable entry is not even
-			// we generate an even-aligned thunk to call the original function.
-			// If the vfnptr is being removed from a pre hook on the vfnptr
-			// we have to delay the cleanup of this thunk until the hook loop is done
-			// (because the orig function call mechanism is going to use the thunk).
-
-			if (cleanupTask != NULL)
+			CVfnPtr &slot = *vfnptr_iter;
+			for (auto &entry : m_ContextStacks)
 			{
-				// If this vfnptr is in use in one of the hook loops running at the moment
-				// Schedule it for removal on the DEEPEST hook loop.
-
-				size_t numOfContexts = m_ContextStack.size();
-				// m_ContextStack.at(0) is the deepest hook context
-				// m_ContextStack.at(size-1) = m_ContextStack.front is the uppermost
-
-				bool cleanupImmedieately = true;
-
-				CVfnPtr *vfnPtrObjAddr = &(*vfnptr_iter);
-				for (size_t i = 0; i < numOfContexts; ++i)
-				{
-					CHookContext &context = m_ContextStack.at(i);
-					if (context.pVfnPtr == vfnPtrObjAddr)
-					{
-						// Found a hook context using this vfnptr at the moment.
-						context.m_CleanupTask = cleanupTask;
-						cleanupImmedieately = false;			// Delay the cleanup
-						break;
-					}
-				}
-
-				if (cleanupImmedieately)
-				{
-					cleanupTask->CleanupAndDeleteThis();
-				}
+				for (auto &context : entry.second)
+					context.VfnPtrRemoved(&slot);
 			}
 
-			// Do the work
-			vfnptr_iter->Revert();
+			// A wrapper may still call an original thunk it obtained during setup.
+			if (ICleanupTask *task = slot.GetCleanupTask())
+			{
+				if (HasActiveContexts())
+					m_RetiredTasks.push_back(task);
+				else
+					task->CleanupAndDeleteThis();
+			}
+
+			slot.Revert();
+			m_LiveSlots.erase(slot.GetPtr());
 			return m_VfnPtrs.erase(vfnptr_iter);
+		}
+
+		CHookContext *CSourceHookImpl::CurrentContext()
+		{
+			auto entry = m_ContextStacks.find(std::this_thread::get_id());
+			if (entry == m_ContextStacks.end() || entry->second.empty())
+				return NULL;
+			return &entry->second.front();
+		}
+
+		bool CSourceHookImpl::HasActiveContexts()
+		{
+			for (auto &entry : m_ContextStacks)
+			{
+				if (!entry.second.empty())
+					return true;
+			}
+			return false;
+		}
+
+		void CSourceHookImpl::CollectRetiredHooks()
+		{
+			if (std::this_thread::get_id() != m_OwnerThread)
+				return;
+
+			std::vector<ISHDelegate *> handlers;
+			std::vector<ICleanupTask *> tasks;
+			{
+				std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+				if (HasActiveContexts())
+					return;
+				handlers.swap(m_RetiredHandlers);
+				tasks.swap(m_RetiredTasks);
+				// The original thunk allocator is shared with hook registration.
+				for (ICleanupTask *task : tasks)
+					task->CleanupAndDeleteThis();
+			}
+			for (ISHDelegate *handler : handlers)
+				handler->DeleteThis();
 		}
 
 		void CSourceHookImpl::SetRes(META_RES res)
 		{
-			*m_ContextStack.front().pCurRes = res;
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+			CHookContext *context = CurrentContext();
+			if (context && context->pCurRes)
+				*context->pCurRes = res;
 		}
 
 		META_RES CSourceHookImpl::GetPrevRes()
 		{
-			return *m_ContextStack.front().pPrevRes;
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+			CHookContext *context = CurrentContext();
+			return context && context->pPrevRes ? *context->pPrevRes : MRES_IGNORED;
 		}
 
 		META_RES CSourceHookImpl::GetStatus()
 		{
-			return *m_ContextStack.front().pStatus;
-
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+			CHookContext *context = CurrentContext();
+			return context && context->pStatus ? *context->pStatus : MRES_IGNORED;
 		}
 
 		const void *CSourceHookImpl::GetOrigRet()
 		{
-			return m_ContextStack.front().pOrigRet;
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+			CHookContext *context = CurrentContext();
+			return context ? context->pOrigRet : NULL;
 		}
 
 		const void *CSourceHookImpl::GetOverrideRet()
 		{
-			return (*m_ContextStack.front().pStatus < MRES_OVERRIDE) ?
-				NULL : m_ContextStack.front().pOverrideRet;
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+			CHookContext *context = CurrentContext();
+			return context && context->pStatus && *context->pStatus >= MRES_OVERRIDE ? context->pOverrideRet : NULL;
 		}
 
 		void *CSourceHookImpl::GetIfacePtr()
 		{
-			// If in recall: return last one
-			if (m_ContextStack.front().m_State >= CHookContext::State_Recall_Pre &&
-				m_ContextStack.front().m_State <= CHookContext::State_Recall_PostVP)
-			{
-				return m_ContextStack.second().pIfacePtr;
-			}
-			else
-			{
-				return m_ContextStack.front().pIfacePtr;
-			}
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+			CHookContext *context = CurrentContext();
+			if (context && context->m_State >= CHookContext::State_Recall_Pre &&
+				context->m_State <= CHookContext::State_Recall_PostVP)
+				return m_ContextStacks.at(std::this_thread::get_id()).second().pIfacePtr;
+			return context ? context->pIfacePtr : NULL;
 		}
 
 		void *CSourceHookImpl::GetOverrideRetPtr()
 		{
-			return m_ContextStack.front().pOverrideRet;
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+			CHookContext *context = CurrentContext();
+			return context ? context->pOverrideRet : NULL;
 		}
 
 		void CSourceHookImpl::UnloadPlugin(Plugin plug, UnloadListener *listener)
 		{
+			std::unique_lock<std::recursive_mutex> lock(m_Mutex);
 			// 1) Remove all hooks by this plugin
 
 			CVector<int> removehooks;
@@ -381,19 +411,15 @@ namespace SourceHook
 					++iter;
 			}
 
-			// Fix for bug 5034. It's pretty tricky to find whether hookmanagers owned by this
-			// plugin are active. We could change how hook managers are tracked in SH, and lazily
-			// free them as the context stack drops to 0, or we could change the pubfunc API to
-			// know whether it's active or not. Rather than deal with this extra complexity, we
-			// just conservatively wait until the context stack hits 0 before unloading.
-			if (m_ContextStack.size() == 0)
-			{
-				listener->ReadyToUnload(plug);
-			}
-			else
+			if (HasActiveContexts() || std::this_thread::get_id() != m_OwnerThread ||
+				m_WorkerHookManagers.count(plug) != 0)
 			{
 				m_PendingUnloads.push_back(new PendingUnload(listener, plug));
+				return;
 			}
+			lock.unlock();
+			CollectRetiredHooks();
+			listener->ReadyToUnload(plug);
 		}
 
 		CHookManList::iterator CSourceHookImpl::RemoveHookManager(CHookManList::iterator hookman_iter)
@@ -422,6 +448,7 @@ namespace SourceHook
 
 		void CSourceHookImpl::RemoveHookManager(Plugin plug, HookManagerPubFunc pubFunc)
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 			// Find the hook manager
 			CHookManList::iterator hookman_iter = m_HookManList.find(CHookManager::Descriptor(plug, pubFunc));
 
@@ -433,36 +460,41 @@ namespace SourceHook
 
 		void CSourceHookImpl::SetIgnoreHooks(void *vfnptr)
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 			CHookContext ctx;
 			ctx.m_State = CHookContext::State_Ignore;
-			m_ContextStack.push(ctx);
+			ctx.m_TargetSlot = vfnptr;
+			m_ContextStacks[std::this_thread::get_id()].push(ctx);
 		}
 
 		void CSourceHookImpl::ResetIgnoreHooks(void *vfnptr)
 		{
-			if (!m_ContextStack.empty() && m_ContextStack.front().m_State == CHookContext::State_Ignore)
+			CHookContext *context;
 			{
-				// Actually use EndContext
-				// instead of m_ContextStack.pop directly
-				// because it runs the cleanup task if neccesary
-				EndContext(&(m_ContextStack.front()));
+				std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+				context = CurrentContext();
+				if (!context || context->m_TargetSlot != vfnptr ||
+					(context->m_State != CHookContext::State_Ignore && context->m_State != CHookContext::State_IgnoreConsumed))
+					return;
 			}
+			EndContext(context);
 		}
 
 		void *CSourceHookImpl::GetOrigVfnPtrEntry(void *vfnptr)
 		{
-			for (CVfnPtrList::iterator vfnptr_iter = m_VfnPtrs.begin(); vfnptr_iter != m_VfnPtrs.end(); ++vfnptr_iter)
-			{
-				if (vfnptr_iter->GetPtr() == vfnptr)
-					return vfnptr_iter->GetOrigEntry();
-			}
-			return NULL;
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+			auto slot = m_LiveSlots.find(vfnptr);
+			return slot != m_LiveSlots.end() ? slot->second->GetOrigEntry() : NULL;
 		}
 
 		void CSourceHookImpl::DoRecall()
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 			CHookContext newCtx;
-			CHookContext &curCtx = m_ContextStack.front();
+			CHookContext *context = CurrentContext();
+			if (!context || !context->pCurRes || !context->pStatus || !context->pPrevRes)
+				return;
+			CHookContext &curCtx = *context;
 
 
 			newCtx.m_State = curCtx.m_State + (CHookContext::State_Recall_Pre - CHookContext::State_Pre);
@@ -477,6 +509,8 @@ namespace SourceHook
 			if (*curCtx.pCurRes > *curCtx.pStatus) 
 				*curCtx.pStatus = *curCtx.pCurRes;
 
+			newCtx.m_TargetSlot = curCtx.m_TargetSlot;
+			newCtx.pThisPtr = curCtx.pThisPtr;
 			newCtx.pStatus = curCtx.pStatus;
 			newCtx.pOverrideRet = curCtx.pOverrideRet;
 			newCtx.pPrevRes = curCtx.pPrevRes;
@@ -485,13 +519,14 @@ namespace SourceHook
 			// Take this with us!
 			newCtx.pCurRes = curCtx.pCurRes;
 
-			m_ContextStack.push(newCtx);
+			m_ContextStacks.at(std::this_thread::get_id()).push(newCtx);
 			curCtx.m_State = CHookContext::State_Dead;
 		}
 
 		IHookContext *CSourceHookImpl::SetupHookLoop(IHookManagerInfo *hi, void *vfnptr, void *thisptr, void **origCallAddr, META_RES *statusPtr,
 			META_RES *prevResPtr, META_RES *curResPtr, const void *origRetPtr, void *overrideRetPtr)
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 			SH_DEBUG_LOG(VERBOSE, "CSourceHookImpl(%p)::SetupHookLoop\n"
 			"- hi %p\n"
 			"- vfnptr %p\n"
@@ -505,40 +540,26 @@ namespace SourceHook
 			(void*)this, (void*)hi, (void*)vfnptr, (void*)thisptr, (void*)origCallAddr, (void*)statusPtr, (void*)prevResPtr, (void*)curResPtr, (void*)origRetPtr, (void*)overrideRetPtr);
 
 			CHookContext *pCtx = NULL;
-			CHookContext *oldctx = m_ContextStack.empty() ? NULL : &m_ContextStack.front();
+			const auto thread = std::this_thread::get_id();
+			HookContextStack &stack = m_ContextStacks[thread];
+			CHookContext *oldctx = stack.empty() ? NULL : &stack.front();
 			if (oldctx)
 			{
 				// SH_CALL
-				if (oldctx->m_State == CHookContext::State_Ignore)
+				if (oldctx->m_State == CHookContext::State_Ignore && oldctx->m_TargetSlot == vfnptr)
 				{
+					// ResetIgnoreHooks owns this marker, even if a nested call targets the same slot.
+					oldctx->m_State = CHookContext::State_IgnoreConsumed;
+					CHookContext call;
+					call.m_State = CHookContext::State_Dead;
+					stack.push(call);
+					pCtx = &stack.front();
 					*statusPtr = MRES_IGNORED;
-					oldctx->m_CallOrig = true;
-					oldctx->m_State = CHookContext::State_Dead;
-
-					List<CVfnPtr*> &vfnptr_list = static_cast<CHookManager*>(hi)->GetVfnPtrList();
-					List<CVfnPtr*>::iterator vfnptr_iter;
-					for (vfnptr_iter = vfnptr_list.begin();
-						vfnptr_iter != vfnptr_list.end(); ++vfnptr_iter)
-					{
-						if (**vfnptr_iter == vfnptr)
-							break;
-					}
-					if (vfnptr_iter == vfnptr_list.end())
-					{
-						SH_ASSERT(false, ("How can a hook exist on a vfnptr which we don't have in our db?!"));
-					}
-					else
-					{
-						*origCallAddr = (*vfnptr_iter)->GetOrigCallAddr();
-						oldctx->pVfnPtr = *vfnptr_iter;
-					}
-
-					oldctx->pOrigRet = origRetPtr;
-					return oldctx;
 				}
 				// Recall
 				else if (oldctx->m_State >= CHookContext::State_Recall_Pre &&
-					oldctx->m_State <= CHookContext::State_Recall_PostVP)
+					oldctx->m_State <= CHookContext::State_Recall_PostVP &&
+					oldctx->m_TargetSlot == vfnptr && oldctx->pThisPtr == thisptr)
 				{
 					pCtx = oldctx;
 
@@ -566,31 +587,35 @@ namespace SourceHook
 			}
 			if (!pCtx)
 			{
-				pCtx = m_ContextStack.make_next();
-				pCtx->m_State = CHookContext::State_Born;
-				pCtx->m_CallOrig = true;
+				pCtx = stack.make_next();
+				*pCtx = CHookContext();
 			}
 
+			pCtx->m_Owner = this;
+			pCtx->m_TargetSlot = vfnptr;
 			pCtx->pIface = NULL;
+			pCtx->pVfnPtr = NULL;
 
-			List<CVfnPtr*> &vfnptr_list = static_cast<CHookManager*>(hi)->GetVfnPtrList();
-			List<CVfnPtr*>::iterator vfnptr_iter; 
-			for (vfnptr_iter = vfnptr_list.begin();
-				vfnptr_iter != vfnptr_list.end(); ++vfnptr_iter)
-			{
-				if (**vfnptr_iter == vfnptr)
-					break;
-			}
-			if (vfnptr_iter == vfnptr_list.end())
+			// A wrapper already entered before a slot was restored can arrive with a stale hi.
+			auto slot = m_LiveSlots.find(vfnptr);
+			if (slot == m_LiveSlots.end())
 			{
 				pCtx->m_State = CHookContext::State_Dead;
-				SH_DEBUG_LOG(VERBOSE, "CSourceHookImpl(%p)::SetupHookLoop\nThe hook is dead", this);
+				*origCallAddr = *static_cast<void **>(vfnptr);
 			}
 			else
 			{
-				pCtx->pVfnPtr = *vfnptr_iter;
+				pCtx->pVfnPtr = slot->second;
 				*origCallAddr = pCtx->pVfnPtr->GetOrigCallAddr();
 				pCtx->pIface = pCtx->pVfnPtr->FindIface(thisptr);
+			}
+			if (thread != m_OwnerThread)
+			{
+				auto owner = m_HookManagerOwners.find(hi);
+				if (owner != m_HookManagerOwners.end())
+					m_WorkerHookManagers.insert(owner->second);
+				else if (pCtx->pVfnPtr && pCtx->pVfnPtr->GetActiveHookManager())
+					m_WorkerHookManagers.insert(pCtx->pVfnPtr->GetActiveHookManager()->GetOwnerPlugin());
 			}
 
 			pCtx->pStatus = statusPtr;
@@ -605,38 +630,66 @@ namespace SourceHook
 
 		void CSourceHookImpl::ResolvePendingUnloads(bool force)
 		{
-			List<PendingUnload *>::iterator iter = m_PendingUnloads.begin();
-			while (iter != m_PendingUnloads.end())
-			{
-				PendingUnload *unload = *iter;
+			if (std::this_thread::get_id() != m_OwnerThread)
+				return;
 
-				if (!force && !unload->deactivated())
+			CollectRetiredHooks();
+			std::vector<PendingUnload *> ready;
+			{
+				std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+				if (HasActiveContexts())
+					return;
+
+				for (auto iter = m_PendingUnloads.begin(); iter != m_PendingUnloads.end(); )
 				{
-					// Unless being forced, wait one drop of the context stack
-					// before actually unloading. Otherwise, we'll still return
-					// to unloaded memory.
-					unload->deactivate();
-					iter++;
+					PendingUnload *unload = *iter;
+					if (!m_ShuttingDown && m_WorkerHookManagers.count(unload->plugin()) != 0)
+					{
+						// The legacy wrapper can execute in its DLL after EndContext returns.
+						// A different thread cannot establish that the worker has returned.
+						++iter;
+					}
+					else if (!force && !unload->deactivated())
+					{
+						unload->deactivate();
+						++iter;
+					}
+					else
+					{
+						ready.push_back(unload);
+						iter = m_PendingUnloads.erase(iter);
+					}
 				}
-				else
-				{
-					unload->listener()->ReadyToUnload(unload->plugin());
-					delete unload;
-					iter = m_PendingUnloads.erase(iter);
-				}
+			}
+
+			for (PendingUnload *unload : ready)
+			{
+				unload->listener()->ReadyToUnload(unload->plugin());
+				delete unload;
 			}
 		}
 
 		void CSourceHookImpl::EndContext(IHookContext *pCtx)
 		{
-			// Do clean up task, if any is associated with this context
-			m_ContextStack.front().DoCleanupTaskAndDeleteIt();
-			// Then remove it
-			m_ContextStack.pop();
+			const auto thread = std::this_thread::get_id();
+			bool resolveUnloads;
+			{
+				std::lock_guard<std::recursive_mutex> lock(m_Mutex);
+				auto entry = m_ContextStacks.find(thread);
+				if (entry == m_ContextStacks.end() || entry->second.empty() || &entry->second.front() != pCtx)
+				{
+					SH_ASSERT(false, ("EndContext does not match the calling thread's active hook"));
+					return;
+				}
 
-			// If we've reached 0 contexts and there are pending unloads,
-			// resolve them now.
-			if (m_ContextStack.size() == 0 && m_PendingUnloads.size() != 0)
+				entry->second.pop();
+				if (thread != m_OwnerThread && entry->second.empty())
+					m_ContextStacks.erase(entry);
+				resolveUnloads = thread == m_OwnerThread &&
+					(!m_PendingUnloads.empty() || !m_RetiredHandlers.empty() || !m_RetiredTasks.empty()) &&
+					!HasActiveContexts();
+			}
+			if (resolveUnloads)
 				ResolvePendingUnloads();
 		}
 
@@ -650,6 +703,7 @@ namespace SourceHook
 
 		void CSourceHookImpl::CompleteShutdown()
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 			CVector<int> removehooks;
 			m_HookIDMan.FindAllHooks(removehooks);
 
@@ -659,6 +713,7 @@ namespace SourceHook
 
 		void CSourceHookImpl::PausePlugin(Plugin plug)
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 			CVector<int> pausehooks;
 			m_HookIDMan.FindAllHooks(pausehooks, plug);
 
@@ -668,6 +723,7 @@ namespace SourceHook
 
 		void CSourceHookImpl::UnpausePlugin(Plugin plug)
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 			CVector<int> unpausehooks;
 			m_HookIDMan.FindAllHooks(unpausehooks, plug);
 
@@ -687,6 +743,7 @@ namespace SourceHook
 
 		bool CSourceHookImpl::SetHookPaused(int hookid, bool paused)
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Mutex);
 			const CHookIDManager::Entry *hentry;
 
 			hentry = m_HookIDMan.QueryHook(hookid);
@@ -721,6 +778,7 @@ namespace SourceHook
 		//////////////////////////////////////////////////////////////////////////
 		ISHDelegate *CHookContext::GetNext()
 		{
+			std::lock_guard<std::recursive_mutex> lock(m_Owner->m_Mutex);
 			SH_DEBUG_LOG(VERBOSE, "CHookContext(%p)::GetNext\n- m_State %d\n",(void*)this, m_State);
 
 			CIface *pVPIface;
@@ -890,12 +948,5 @@ namespace SourceHook
 			}
 		}
 
-		void CHookContext::DoCleanupTaskAndDeleteIt()
-		{
-			if (m_CleanupTask != NULL)
-			{
-				m_CleanupTask->CleanupAndDeleteThis();
-			}
-		}
 	}
 }

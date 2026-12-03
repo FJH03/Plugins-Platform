@@ -701,10 +701,6 @@ static_assert(false, "Missing parameters destruction for linux");
 			// cur_res = MRES_IGNORED;
 			m_HookFunc.mov(rbp(v_cur_res), MRES_IGNORED);
 
-			// prev_res = cur_res;
-			m_HookFunc.mov(rax, rbp(v_cur_res));
-			m_HookFunc.mov(rbp(v_prev_res), rax);
-
 			// call
 			std::int32_t stackSpace = PushParameters(v_iter, MemRetWithTempObj() ? v_mem_ret : v_plugin_ret);
 			m_HookFunc.mov(rax, rbp(v_iter));
@@ -716,8 +712,11 @@ static_assert(false, "Missing parameters destruction for linux");
 
 			SaveReturnValue(v_mem_ret, v_plugin_ret);
 
-			// if (cur_res > status)
+			// prev_res = cur_res;
 			m_HookFunc.mov(rax, rbp(v_cur_res));
+			m_HookFunc.mov(rbp(v_prev_res), rax);
+
+			// if (cur_res > status)
 			m_HookFunc.cmp(rax, rbp(v_status));
 			// status = cur_res;
 			m_HookFunc.mov(rax, rbp(v_status));
