@@ -25,25 +25,25 @@
 			// CCSGameRules::SetBlackMarketPrices sets weapon price & default price. [New way, look offset from _ZNK13CCSWeaponInfo14GetWeaponPriceEv, under _ZN9CCSPlayer26HandleCommand_Buy_InternalEPKc]
 			"WeaponPrice"
 			{
-				"windows64"		"2356"
+				"windows64"		"2380"
 				"linux64"		"2352"
 			}
 			//Offset into SetClanTag to find clan tag's offset from player
 			"ClanTagOffset"
 			{
-				"windows64"	"29"
+				// "windows64"	"29"
 				"linux64"	"8"
 			}
 			//Offset into CheckWinLimit to find CT team score offset from gamerules. For windows this is an offset into CCSGameRules::Think
 			"CTTeamScoreOffset"
 			{
-				"windows64"	"309"
+				// "windows64"	"309"
 				"linux64"	"37"
 			}
 			//Offset into CheckWinLimit to find T team score offset from gamerules. For windows this is an offset into CCSGameRules::Think
 			"TTeamScoreOffset"
 			{
-				"windows64"	"454"
+				// "windows64"	"454"
 				"linux64"	"57"
 			}
 		}

@@ -126,7 +126,7 @@
 			//CWeaponCSBaseGun::Reload()
 			"Reload"
 			{
-				"windows64"	"268"
+				"windows64"	"270"
 				"linux64"	"269"
 			}
 			
@@ -134,53 +134,53 @@
 			//CBaseCombatCharacter::Weapon_CanUse(CBaseCombatWeapon*)
 			"Weapon_CanUse"
 			{
-				"windows64"	"259"
+				"windows64"	"261"
 				"linux64"	"260"
 			}
 			//CBaseCombatCharacter::Weapon_Equip(CBaseCombatWeapon*)
 			"Weapon_Equip"
 			{
-				"windows64"	"260"
+				"windows64"	"262"
 				"linux64"	"261"
 			}
 			/* CBaseCombatCharacter::Weapon_EquipAmmoOnly(CBaseCombatWeapon*) */
 			//CBaseCombatCharacter::Weapon_Drop(CBaseCombatWeapon*, Vector const*, Vector const*)
 			"Weapon_Drop"
 			{
-				"windows64"	"262"
+				"windows64"	"264"
 				"linux64"	"263"
 			}
 			//CBaseCombatCharacter::Weapon_Switch(CBaseCombatWeapon*, int)
 			"Weapon_Switch"
 			{
-				"windows64"	"263"
+				"windows64"	"265"
 				"linux64"	"264"
 			}
 			/* CBaseCombatCharacter::Weapon_ShootPosition() */
 			//CBaseCombatCharacter::Weapon_CanSwitchTo(CBaseCombatWeapon*)
 			"Weapon_CanSwitchTo"
 			{
-				"windows64"	"265"
+				"windows64"	"267"
 				"linux64"	"266"
 			}
 			
 			//NextBotCombatCharacter::OnTakeDamage_Alive(CTakeDamageInfo const&)
 			"OnTakeDamage_Alive"
 			{
-				"windows64"	"271"
+				"windows64"	"273"
 				"linux64"	"272"
 			}
 			
 			//CBasePlayer::PreThink()
 			"PreThink"
 			{
-				"windows64"	"331"
+				"windows64"	"333"
 				"linux64"	"332"
 			}
 			//CBasePlayer::PostThink()
 			"PostThink"
 			{
-				"windows64"	"332"
+				"windows64"	"334"
 				"linux64"	"333"
 			}
 		}

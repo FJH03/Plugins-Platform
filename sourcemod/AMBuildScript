@@ -723,7 +723,6 @@ else:
     'extensions/sqlite/AMBuilder',
     'extensions/tf2/AMBuilder',
     'extensions/topmenus/AMBuilder',
-    'extensions/updater/AMBuilder',
     'extensions/vphysics/AMBuilder',
   ]
 

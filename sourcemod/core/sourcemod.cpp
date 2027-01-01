@@ -65,7 +65,6 @@ IForward *g_pOnMapInit = nullptr;
 IForward *g_pOnMapEnd = nullptr;
 IGameConfig *g_pGameConf = NULL;
 bool g_Loaded = false;
-bool sm_show_debug_spew = false;
 bool sm_disable_jit = false;
 int jit_metadata_flags = JIT_DEBUG_DELETE_ON_EXIT | JIT_DEBUG_PERF_BASIC;
 SMGlobalClass *SMGlobalClass::head = nullptr;
@@ -104,12 +103,6 @@ ConfigResult SourceModBase::OnSourceModConfigChanged(const char *key,
 
 			m_GotBasePath = true;
 		}
-
-		return ConfigResult_Accept;
-	}
-	else if (strcasecmp(key, "DebugSpew") == 0)
-	{
-		sm_show_debug_spew = (strcasecmp(value, "yes") == 0) ? true : false;
 
 		return ConfigResult_Accept;
 	}
@@ -263,13 +256,6 @@ void SourceModBase::StartSourceMod(bool late)
 	{
 		/* We missed doing anythin gin this if we late-loaded. Sneak it in now. */
 		AllPluginsLoaded();
-	}
-
-	/* If we want to autoload, do that now */
-	const char *disabled = GetCoreConfigValue("DisableAutoUpdate");
-	if (disabled == NULL || strcasecmp(disabled, "yes") != 0)
-	{
-		extsys->LoadAutoExtension("updater.ext." PLATFORM_LIB_EXT);
 	}
 
 	SH_ADD_HOOK(IServerGameDLL, Think, gamedll, SH_MEMBER(logicore.callbacks, &IProviderCallbacks::OnThink), false);

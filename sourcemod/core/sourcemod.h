@@ -39,17 +39,6 @@
 
 using namespace SourceHook;
 
-#if defined _DEBUG
-# define IF_DEBUG_SPEW
-# define ENDIF_DEBUG_SPEW
-#else
-# define IF_DEBUG_SPEW			\
-	if (sm_show_debug_spew)		\
-	{
-# define ENDIF_DEBUG_SPEW		\
-	}
-#endif
-
 /**
  * @brief Implements SourceMod's global overall management, API, and logic
  */
@@ -154,7 +143,6 @@ void UTIL_ConsolePrintVa(const char *fmt, va_list ap);
 void UTIL_ConsolePrint(const char *fmt, ...);
 
 extern bool g_Loaded;
-extern bool sm_show_debug_spew;
 extern SourceModBase g_SourceMod;
 
 #endif //_INCLUDE_SOURCEMOD_GLOBALHEADER_H_

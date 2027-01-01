@@ -79,70 +79,70 @@
 			//CBaseAnimating::GetAttachment(int, matrix3x4_t&)
 			"GetAttachment"
 			{
-				"windows64"	"204"
+				"windows64"	"206"
 				"linux64"	"205"
 			}
 			
 			//CBaseAnimating::Ignite(float, bool, float, bool)
 			"Ignite"
 			{
-				"windows64"	"208"
+				"windows64"	"210"
 				"linux64"	"209"
 			}
 			
 			//CBaseAnimating::Extinguish()
 			"Extinguish"
 			{
-				"windows64"	"212"
+				"windows64"	"214"
 				"linux64"	"213"
 			}
 			
 			//CBaseCombatCharacter::GiveAmmo(int, int, bool)
 			"GiveAmmo"
 			{
-				"windows64"	"251"
+				"windows64"	"253"
 				"linux64"	"252"
 			}
 			
 			//CBaseCombatCharacter::Weapon_Equip(CBaseCombatWeapon*)
 			"WeaponEquip"
 			{
-				"windows64"	"260"
+				"windows64"	"262"
 				"linux64"	"261"
 			}
 			
 			//CBaseCombatCharacter::Weapon_GetSlot(int) const
 			"Weapon_GetSlot"
 			{
-				"windows64"	"267"
+				"windows64"	"269"
 				"linux64"	"268"
 			}
 			/* CBaseCombatCharacter::AddPlayerItem(CBaseCombatWeapon*) */
 			//CBasePlayer::RemovePlayerItem(CBaseCombatWeapon*)
 			"RemovePlayerItem"
 			{
-				"windows64"	"269"
+				"windows64"	"271"
 				"linux64"	"270"
 			}
 			
 			//CBasePlayer::GiveNamedItem(char const*, int)
 			"GiveNamedItem"
 			{
-				"windows64"	"400"
+				"windows64"	"402"
 				"linux64"	"401"
 			}
 			
 			//CBasePlayer::PlayerRunCommand(CUserCmd*, IMoveHelper*)
 			"PlayerRunCmd"
 			{
-				"windows64"	"418"
+				"windows64"	"420"
 				"linux64"	"419"
 			}
 			
 			//CBasePlayer::CommitSuicide(bool, bool)
 			"CommitSuicide"
 			{
-				"windows64"	"439"
+				"windows64"	"441"
 				"linux64"	"439"
 			}
 		}
